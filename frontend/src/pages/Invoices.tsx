@@ -262,6 +262,11 @@ export default function Invoices() {
     if (!paying) return
     const amount = Number(payForm.amount)
     if (!amount || amount <= 0) return
+    const outstanding = Math.max(Number(paying.total) - Number(paying.amountPaid || 0), 0)
+    if (Math.round(amount * 100) > Math.round(outstanding * 100)) {
+      await dialog.alert(`Jumlah pembayaran melebihi sisa tagihan (${formatCurrency(outstanding)})`)
+      return
+    }
     setPayBusy(true)
     try {
       const res = await fetch(`/api/invoices/${paying.id}/payments`, {

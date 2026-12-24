@@ -398,64 +398,86 @@ const discPct = Math.min(Math.max(Number(item.discount || 0), 0), 100)
     const { amount, method, reference, notes } = request.body as any
     const { tenantId, userId } = request.user as any
 
-    const invoice = await prisma.invoice.findFirst({ where: { id, tenantId } })
-    if (!invoice) throw new Error('Faktur tidak ditemukan')
+    const payment = await prisma.$transaction(async (tx: any) => {
+      // Lock the invoice row so two concurrent payments cannot both pass the
+      // remaining-balance check and overpay the invoice together.
+      await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${id} FOR UPDATE`
 
-    // Generate payment number
-    const payCount = await prisma.payment.count({ where: { invoiceId: id } })
-    const paymentNumber = `PAY-${invoice.invoiceNumber}-${String(payCount + 1).padStart(3, '0')}`
+      const invoice = await tx.invoice.findFirst({ where: { id, tenantId } })
+      if (!invoice) throw new Error('Faktur tidak ditemukan')
 
-    const payment = await prisma.payment.create({
-      data: {
-        invoiceId: id,
-        paymentNumber,
-        amount,
-        method,
-        reference,
-        notes,
-      },
-    })
+      // Compare in whole cents: Decimal(18,2) columns cannot be overpaid by a
+      // float artifact when the user pays the exact remaining balance.
+      const rawAmount = Number(amount)
+      const payCents = Math.round(rawAmount * 100)
+      const outstandingCents = Math.round((Number(invoice.total) - Number(invoice.amountPaid)) * 100)
+      if (!Number.isFinite(rawAmount) || payCents <= 0) {
+        throw Object.assign(new Error('Jumlah pembayaran harus lebih dari 0'), { statusCode: 422 })
+      }
+      if (payCents > outstandingCents) {
+        const remaining = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(Math.max(outstandingCents, 0) / 100)
+        throw Object.assign(new Error(`Jumlah pembayaran melebihi sisa tagihan (${remaining})`), { statusCode: 422 })
+      }
+      const payAmount = payCents / 100
 
-    const newPaid = Number(invoice.amountPaid) + Number(amount)
-    const updateData: any = { amountPaid: newPaid }
-    // Payments only advance status along the one-way lifecycle
-    const ORDER: Record<string, number> = { draft: 0, sent: 1, partial: 2, paid: 3 }
-    if (newPaid >= Number(invoice.total)) {
-      updateData.status = 'paid'
-      if (!invoice.paidAt) updateData.paidAt = new Date()
-    } else if (newPaid > 0 && (ORDER[invoice.status] ?? 0) < ORDER.partial) {
-      updateData.status = 'partial'
-    }
+      // Generate payment number
+      const payCount = await tx.payment.count({ where: { invoiceId: id } })
+      const paymentNumber = `PAY-${invoice.invoiceNumber}-${String(payCount + 1).padStart(3, '0')}`
 
-    await prisma.invoice.update({
-      where: { id },
-      data: updateData,
-    })
-
-    // Post journal: Debit Kas / Credit Pendapatan — keeps dashboard revenue in sync with payments
-    const [cashLedger, revenueLedger] = await Promise.all([
-      prisma.ledger.findFirst({ where: { tenantId, type: 'asset', code: { startsWith: '1-1' } }, orderBy: { code: 'asc' } }),
-      prisma.ledger.findFirst({ where: { tenantId, type: 'revenue', code: { startsWith: '4-' } }, orderBy: { code: 'asc' } }),
-    ])
-    if (cashLedger && revenueLedger) {
-      await prisma.journalEntry.create({
+      const created = await tx.payment.create({
         data: {
-          tenantId,
-          journalNumber: `JE-${paymentNumber}`,
-          date: invoice.issueDate,
-          description: `Pembayaran ${invoice.invoiceNumber}`,
-          referenceType: 'payment',
-          referenceId: payment.id,
-          postedBy: userId,
-          lines: {
-            create: [
-              { ledgerId: cashLedger.id, debit: Number(amount), description: `Pembayaran ${invoice.invoiceNumber}` },
-              { ledgerId: revenueLedger.id, credit: Number(amount), description: `Pendapatan ${invoice.invoiceNumber}` },
-            ],
-          },
+          invoiceId: id,
+          paymentNumber,
+          amount: payAmount,
+          method,
+          reference,
+          notes,
         },
       })
-    }
+
+      const newPaid = Number(invoice.amountPaid) + payAmount
+      const updateData: any = { amountPaid: newPaid }
+      // Payments only advance status along the one-way lifecycle
+      const ORDER: Record<string, number> = { draft: 0, sent: 1, partial: 2, paid: 3 }
+      if (newPaid >= Number(invoice.total)) {
+        updateData.status = 'paid'
+        if (!invoice.paidAt) updateData.paidAt = new Date()
+      } else if (newPaid > 0 && (ORDER[invoice.status] ?? 0) < ORDER.partial) {
+        updateData.status = 'partial'
+      }
+
+      await tx.invoice.update({
+        where: { id },
+        data: updateData,
+      })
+
+      // Post journal: Debit Kas / Credit Pendapatan — keeps dashboard revenue in sync with payments
+      const [cashLedger, revenueLedger] = await Promise.all([
+        tx.ledger.findFirst({ where: { tenantId, type: 'asset', code: { startsWith: '1-1' } }, orderBy: { code: 'asc' } }),
+        tx.ledger.findFirst({ where: { tenantId, type: 'revenue', code: { startsWith: '4-' } }, orderBy: { code: 'asc' } }),
+      ])
+      if (cashLedger && revenueLedger) {
+        await tx.journalEntry.create({
+          data: {
+            tenantId,
+            journalNumber: `JE-${paymentNumber}`,
+            date: invoice.issueDate,
+            description: `Pembayaran ${invoice.invoiceNumber}`,
+            referenceType: 'payment',
+            referenceId: created.id,
+            postedBy: userId,
+            lines: {
+              create: [
+                { ledgerId: cashLedger.id, debit: payAmount, description: `Pembayaran ${invoice.invoiceNumber}` },
+                { ledgerId: revenueLedger.id, credit: payAmount, description: `Pendapatan ${invoice.invoiceNumber}` },
+              ],
+            },
+          },
+        })
+      }
+
+      return created
+    })
 
     reply.code(201).send(payment)
   })
