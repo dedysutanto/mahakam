@@ -263,9 +263,8 @@ export default function Invoices() {
   })
 
   const openPayment = (inv: Invoice) => {
-    const outstanding = Math.max(Number(inv.total) - Number(inv.amountPaid || 0), 0)
     setPaying(inv)
-    setPayForm({ amount: String(outstanding), method: 'transfer', reference: '', notes: '' })
+    setPayForm({ amount: '', method: 'transfer', reference: '', notes: '' })
   }
 
   const handlePayment = async (e: React.FormEvent) => {

@@ -1,2 +1,2 @@
-export const APP_VERSION = '1.3.72'
+export const APP_VERSION = '1.3.73'
 export const GITHUB_URL = 'https://github.com/dedysutanto/mahakam'
