@@ -38,7 +38,18 @@ interface Invoice {
   notes?: string | null
   terms?: string | null
   items: InvoiceItem[]
+  payments?: Payment[]
   customer: any
+}
+
+interface Payment {
+  id: string
+  paymentNumber: string
+  amount: number
+  method: string
+  reference?: string | null
+  notes?: string | null
+  paidAt: string
 }
 
 const statusLabels: Record<string, string> = {
@@ -278,6 +289,8 @@ export default function Invoices() {
       if (!res.ok) throw new Error(data.message || 'Gagal mencatat pembayaran')
       setPaying(null)
       fetchData()
+      // Keep an open invoice detail view in sync (payment history list)
+      if (showForm && formMode === 'view' && editingInvoice) openView(editingInvoice.id)
     } catch (err: any) {
       alert(err.message)
     } finally {
@@ -560,6 +573,22 @@ export default function Invoices() {
         const err = await res.json()
         throw new Error(err.message || 'Gagal mengubah status')
       }
+      fetchData()
+    } catch (err: any) {
+      alert(err.message)
+    }
+  }
+
+  const handleDeletePayment = async (paymentId: string) => {
+    if (!editingInvoice) return
+    if (!(await dialog.confirm('Hapus pembayaran ini? Jurnal terkait juga dihapus.', { destructive: true }))) return
+    try {
+      const res = await fetch(`/api/invoices/${editingInvoice.id}/payments/${paymentId}`, { method: 'DELETE' })
+      if (!res.ok) {
+        const err = await res.json()
+        throw new Error(err.message || 'Gagal menghapus pembayaran')
+      }
+      await openView(editingInvoice.id)
       fetchData()
     } catch (err: any) {
       alert(err.message)
@@ -1179,6 +1208,79 @@ export default function Invoices() {
                   placeholder="Catatan tambahan..."
                 />
               </div>
+
+              {isView && editingInvoice && (
+                <div>
+                  <label className="block text-sm font-medium text-foreground mb-2">Riwayat Pembayaran</label>
+                  {(editingInvoice.payments || []).length === 0 ? (
+                    <p className="text-sm text-muted-foreground">Belum ada pembayaran.</p>
+                  ) : (
+                    <>
+                    <div className="hidden md:block border border-border rounded-lg overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b border-border bg-muted">
+                            <th className="text-left px-3 py-2 text-xs font-semibold text-muted-foreground uppercase">Tanggal</th>
+                            <th className="text-left px-3 py-2 text-xs font-semibold text-muted-foreground uppercase">Metode</th>
+                            <th className="text-left px-3 py-2 text-xs font-semibold text-muted-foreground uppercase">Referensi</th>
+                            <th className="text-left px-3 py-2 text-xs font-semibold text-muted-foreground uppercase">Catatan</th>
+                            <th className="text-right px-3 py-2 text-xs font-semibold text-muted-foreground uppercase">Jumlah</th>
+                            {user?.role === 'owner' && <th className="px-3 py-2"></th>}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {(editingInvoice.payments || []).map((p) => (
+                            <tr key={p.id}>
+                              <td className="px-3 py-2 text-foreground whitespace-nowrap">{formatDateDMY(p.paidAt)}</td>
+                              <td className="px-3 py-2 text-muted-foreground">{{ transfer: 'Transfer Bank', tunai: 'Tunai', qris: 'QRIS', lainnya: 'Lainnya' }[p.method] || p.method}</td>
+                              <td className="px-3 py-2 text-muted-foreground">{p.reference || '-'}</td>
+                              <td className="px-3 py-2 text-muted-foreground">{p.notes || '-'}</td>
+                              <td className="px-3 py-2 text-right font-medium text-foreground whitespace-nowrap">{formatCurrency(Number(p.amount))}</td>
+                              {user?.role === 'owner' && (
+                                <td className="px-3 py-2 text-right">
+                                  <button
+                                    type="button"
+                                    className="text-error hover:opacity-80"
+                                    title="Hapus pembayaran"
+                                    onClick={() => handleDeletePayment(p.id)}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="md:hidden divide-y divide-border border border-border rounded-lg">
+                      {(editingInvoice.payments || []).map((p) => (
+                        <div key={p.id} className="p-3 text-sm">
+                          <div className="flex justify-between gap-2">
+                            <span className="font-medium text-foreground">{formatCurrency(Number(p.amount))}</span>
+                            {user?.role === 'owner' && (
+                              <button
+                                type="button"
+                                className="text-error hover:opacity-80"
+                                title="Hapus pembayaran"
+                                onClick={() => handleDeletePayment(p.id)}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                          <div className="text-xs text-muted-foreground mt-1">
+                            {formatDateDMY(p.paidAt)} · {{ transfer: 'Transfer Bank', tunai: 'Tunai', qris: 'QRIS', lainnya: 'Lainnya' }[p.method] || p.method}
+                          </div>
+                          {p.reference && <div className="text-xs text-muted-foreground">Ref: {p.reference}</div>}
+                          {p.notes && <div className="text-xs text-muted-foreground">{p.notes}</div>}
+                        </div>
+                      ))}
+                    </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               {!isView && (
               <div className="flex justify-end gap-2">

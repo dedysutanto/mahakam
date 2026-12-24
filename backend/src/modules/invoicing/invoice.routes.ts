@@ -6,6 +6,30 @@ import { resolveTaxRate } from '../../utils/tax'
 import { generateInvoicePdf, generateRecapPdf } from '../../utils/pdf'
 import { generateCoretaxXml } from '../../utils/coretax'
 
+// V77: next PAY-<invoiceNumber>-<NNN> = highest existing suffix + 1, never count + 1
+// (deleting a middle payment would otherwise make the next insert collide).
+// Legacy rows whose number doesn't parse fall back to count + 1.
+export function nextPaymentNumber(invoiceNumber: string, existing: string[]): string {
+  const prefix = `PAY-${invoiceNumber}-`
+  let maxSuffix = 0
+  let parsed = 0
+  for (const num of existing) {
+    if (!num.startsWith(prefix)) continue
+    const n = parseInt(num.slice(prefix.length), 10)
+    if (Number.isInteger(n)) { parsed++; if (n > maxSuffix) maxSuffix = n }
+  }
+  const nextSuffix = parsed > 0 ? maxSuffix + 1 : existing.length + 1
+  return `${prefix}${String(nextSuffix).padStart(3, '0')}`
+}
+
+// V77: status after recomputing amountPaid from surviving payments.
+// paid when >= total, partial when > 0, else sent — except a draft that never advanced stays draft.
+export function derivePaymentStatus(total: number, newPaid: number, currentStatus: string): { status: string; clearPaidAt: boolean } {
+  if (newPaid >= total) return { status: 'paid', clearPaidAt: false }
+  if (newPaid > 0) return { status: 'partial', clearPaidAt: true }
+  return { status: currentStatus === 'draft' ? 'draft' : 'sent', clearPaidAt: true }
+}
+
 export async function invoiceRoutes(app: FastifyInstance) {
   // LIST INVOICES
   app.get('/', {
@@ -420,9 +444,10 @@ const discPct = Math.min(Math.max(Number(item.discount || 0), 0), 100)
       }
       const payAmount = payCents / 100
 
-      // Generate payment number
-      const payCount = await tx.payment.count({ where: { invoiceId: id } })
-      const paymentNumber = `PAY-${invoice.invoiceNumber}-${String(payCount + 1).padStart(3, '0')}`
+      // Generate payment number from the highest existing suffix + 1 (never count + 1,
+      // which collides after a middle payment is deleted).
+      const existing = await tx.payment.findMany({ where: { invoiceId: id }, select: { paymentNumber: true } })
+      const paymentNumber = nextPaymentNumber(invoice.invoiceNumber, existing.map((p: any) => p.paymentNumber))
 
       const created = await tx.payment.create({
         data: {
@@ -482,6 +507,47 @@ const discPct = Math.min(Math.max(Number(item.discount || 0), 0), 100)
     reply.code(201).send(payment)
   })
 
+  // DELETE PAYMENT (owner-only, V77)
+  app.delete('/:id/payments/:paymentId', {
+    schema: {
+      tags: ['Faktur'],
+      summary: 'Delete payment',
+      description: 'Delete a recorded payment and its journal entry, then recompute invoice amountPaid/status/paidAt. Owner only.',
+      security: [{ BearerAuth: [] }],
+      params: { type: 'object', properties: { id: { type: 'string' }, paymentId: { type: 'string' } }, required: ['id', 'paymentId'] },
+    },
+    preValidation: [authHook(app), validateTenantHook(app), requireScope('faktur')],
+  }, async (request: any, reply: any) => {
+    const { id, paymentId } = request.params as any
+    const { tenantId, role, userId } = request.user as any
+
+    if (userId === 'api-key' || role !== 'owner') {
+      reply.code(403).send({ message: 'Hanya owner yang dapat menghapus pembayaran' })
+      return
+    }
+
+    await prisma.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${id} FOR UPDATE`
+      const invoice = await tx.invoice.findFirst({ where: { id, tenantId } })
+      if (!invoice) throw Object.assign(new Error('Faktur tidak ditemukan'), { statusCode: 404 })
+
+      const payment = await tx.payment.findFirst({ where: { id: paymentId, invoiceId: id } })
+      if (!payment) throw Object.assign(new Error('Pembayaran tidak ditemukan'), { statusCode: 404 })
+
+      await tx.journalEntry.deleteMany({ where: { tenantId, referenceType: 'payment', referenceId: paymentId } })
+      await tx.payment.delete({ where: { id: paymentId } })
+
+      const remaining = await tx.payment.aggregate({ where: { invoiceId: id }, _sum: { amount: true } })
+      const newPaid = Number(remaining._sum.amount || 0)
+      const { status, clearPaidAt } = derivePaymentStatus(Number(invoice.total), newPaid, invoice.status)
+      const data: any = { amountPaid: newPaid, status }
+      if (clearPaidAt) data.paidAt = null
+      await tx.invoice.update({ where: { id }, data })
+    })
+
+    reply.send({ message: 'Pembayaran berhasil dihapus' })
+  })
+
   // DELETE INVOICE
   app.delete('/:id', {
     schema: {
@@ -505,6 +571,11 @@ const discPct = Math.min(Math.max(Number(item.discount || 0), 0), 100)
       return
     }
 
+    // Payment journal entries reference Payment.id, not Invoice.id — collect and delete them first.
+    const paymentIds = (await prisma.payment.findMany({ where: { invoiceId: id }, select: { id: true } })).map((p) => p.id)
+    if (paymentIds.length > 0) {
+      await prisma.journalEntry.deleteMany({ where: { tenantId, referenceType: 'payment', referenceId: { in: paymentIds } } })
+    }
     await prisma.invoice.delete({ where: { id } })
     reply.send({ message: 'Faktur berhasil dihapus' })
   })
