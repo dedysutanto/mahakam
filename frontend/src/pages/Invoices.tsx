@@ -932,6 +932,26 @@ export default function Invoices() {
                     {(() => {
                       const hasDiscount = formData.items.some((item: typeof formData.items[number]) => Number(item.discount || 0) > 0)
                       return (
+                    <>
+                    <div className="md:hidden divide-y divide-border">
+                      {formData.items.map((item, idx) => (
+                        <div key={idx} className="p-3 text-sm space-y-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-foreground font-medium break-words">{item.description || '-'}</span>
+                            <span className="font-semibold text-foreground whitespace-nowrap">{formatCurrency(lineNet(item))}</span>
+                          </div>
+                          {(item.productDescription || '').trim() && (
+                            <p className="text-xs text-muted-foreground break-words">{item.productDescription}</p>
+                          )}
+                          <div className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+                            <span>{Number(item.quantity)}{item.unit ? ' ' + item.unit : ''}</span>
+                            <span>× {formatCurrency(Number(item.unitPrice))}</span>
+                            {hasDiscount && Number(item.discount || 0) > 0 && <span>Diskon {Number(item.discount)}%</span>}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
                         <tr className="border-b border-border bg-muted">
@@ -962,6 +982,8 @@ export default function Invoices() {
                         ))}
                       </tbody>
                     </table>
+                    </div>
+                    </>
                       )
                     })()}
                   </div>
@@ -1326,8 +1348,75 @@ export default function Invoices() {
           </select>
         </div>
 
+        {/* Mobile list: the table needs ~1000px, so a phone can never reach Total or Aksi (V71/V73) */}
+        <div className="md:hidden bg-card rounded-xl border border-border shadow-sm divide-y divide-border">
+          {filtered.map((inv) => {
+            const status = effectiveStatus(inv)
+            const outstanding = Number(inv.total) - Number(inv.amountPaid || 0)
+            return (
+              <div key={inv.id} className="p-4 space-y-2" onClick={() => openView(inv.id)}>
+                <div className="flex items-start justify-between gap-3">
+                  <span className="font-mono text-xs text-primary break-all">{inv.invoiceNumber}</span>
+                  <span className="text-sm font-semibold text-foreground whitespace-nowrap">{formatCurrency(inv.total)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm text-foreground break-words min-w-0">{inv.customerName}</p>
+                  <span className={`badge flex-shrink-0 ${
+                    inv.status === 'paid'
+                      ? 'badge-success'
+                      : status === 'overdue'
+                      ? 'badge-destructive'
+                      : inv.status === 'sent'
+                      ? 'badge-info'
+                      : 'badge-default'
+                  }`}>
+                    {statusLabels[status] || inv.status}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                  <span>Tanggal {formatDateDMY(inv.issueDate)}</span>
+                  <span>Jatuh tempo {formatDateDMY(inv.dueDate)}</span>
+                  <span>Terbayar {formatCurrency(inv.amountPaid)}</span>
+                </div>
+                <div className="flex items-center justify-end gap-1 flex-wrap" onClick={(e) => e.stopPropagation()}>
+                  {inv.status === 'draft' && (
+                    <button onClick={() => openEdit(inv)} aria-label="Edit" className="p-2 text-muted-foreground hover:text-primary">
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                  )}
+                  <button onClick={() => openView(inv.id)} aria-label="Lihat detail" className="p-2 text-muted-foreground hover:text-primary">
+                    <Eye className="w-4 h-4" />
+                  </button>
+                  <button onClick={() => handleDownloadPdf(inv.id, inv.invoiceNumber)} aria-label="Unduh PDF" className="p-2 text-muted-foreground/70 hover:text-success">
+                    <Download className="w-4 h-4" />
+                  </button>
+                  {inv.status !== 'draft' && outstanding > 0 && (
+                    <button onClick={() => openPayment(inv)} aria-label="Catat pembayaran" className="p-2 text-success hover:text-success/80">
+                      <Wallet className="w-4 h-4" />
+                    </button>
+                  )}
+                  {inv.status === 'draft' && (
+                    <button onClick={() => handleStatus(inv.id, 'sent')} className="btn btn-primary btn-sm">Kirim</button>
+                  )}
+                  {(!isStaff || !['paid', 'overdue'].includes(inv.status)) && (
+                    <button onClick={() => handleDelete(inv.id)} aria-label="Hapus faktur" className="p-2 text-muted-foreground/70 hover:text-destructive">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+          {filtered.length === 0 && (
+            <div className="text-center py-12">
+              <FileText className="w-12 h-12 text-muted-foreground/50 mx-auto mb-3" />
+              <p className="text-muted-foreground">Tidak ada faktur ditemukan</p>
+            </div>
+          )}
+        </div>
+
         {/* Table */}
-        <div className="bg-card rounded-xl border border-border shadow-sm overflow-hidden">
+        <div className="hidden md:block bg-card rounded-xl border border-border shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
