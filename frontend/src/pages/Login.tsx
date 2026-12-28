@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react'
+import { Eye, EyeOff } from 'lucide-react'
 import { useAuth } from '../lib/AuthContext'
 import { APP_VERSION, GITHUB_URL } from '../config'
 
@@ -18,6 +19,7 @@ export default function Login() {
     password: '',
   })
   const [remember, setRemember] = useState(() => !!localStorage.getItem('rememberedEmail'))
+  const [showPassword, setShowPassword] = useState(false)
 
   const bg = useMemo(() => backgrounds[Math.floor(Math.random() * backgrounds.length)], [])
 
@@ -74,15 +76,25 @@ export default function Login() {
 
             <div>
               <label className="block text-sm font-medium text-foreground mb-1">Password</label>
-              <input
-                type="password"
-                required
-                className="input"
-                value={formData.password}
-                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                placeholder="Minimal 6 karakter"
-                minLength={6}
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  className="input pr-10"
+                  value={formData.password}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                  placeholder="Minimal 6 karakter"
+                  minLength={6}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground hover:text-foreground"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <div className="flex items-center gap-2">
